@@ -150,6 +150,13 @@ CADDY
   fi
 }
 
+# Stalwart runs as a non-root user inside the container: give it its folders
+fix_perms() {
+  local u g
+  u="$(docker exec stalwart id -u 2>/dev/null)"; g="$(docker exec stalwart id -g 2>/dev/null)"
+  [ -n "$u" ] && chown -R "$u:$g" "$BASE/etc" "$BASE/data" && ok "ফোল্ডারের অনুমতি ঠিক করা হয়েছে (uid $u)"
+}
+
 show_bootstrap() {
   echo; echo -e "${Y}========  সেটআপ উইজার্ড  ========${N}"
   echo "ব্রাউজারে খুলুন:  http://${IP4}:8080/admin"
@@ -217,6 +224,7 @@ $config['managesieve_conn_options'] = $ssl;
 PHP
   (cd "$BASE" && docker compose pull -q && docker compose up -d --force-recreate) || die "কন্টেইনার চালু হয়নি"
   for i in $(seq 1 40); do curl -s -o /dev/null http://127.0.0.1:8080/admin && break; sleep 3; done
+  fix_perms
   ok "কন্টেইনার চালু"
 
   echo "== 4. Caddy =="
@@ -319,6 +327,7 @@ do_check() {
 
 case "${1:-install}" in
   install) do_install ;;
+  perms)   fix_perms ;;
   setpass) do_setpass ;;
   finish)  do_finish ;;
   certs)   do_certs ;;
