@@ -5,13 +5,14 @@
 #
 #  Stalwart Mail Server (SMTP/IMAP, spam filter, DKIM, admin panel)
 #  + Roundcube webmail (Gmail-style inbox: send / receive / reply)
-#  Both run in Docker. Existing websites and nginx sites are NOT touched;
-#  only new nginx files named mail-*.conf are added.
+#  Both run in Docker. The existing Caddy web server keeps serving the
+#  websites; this script only ADDS one file (/etc/caddy/mail.caddy) and
+#  one "import" line to the Caddyfile. A backup of the Caddyfile is kept.
 #
 #  Usage:
 #    bash mailserver.sh install   # step 1: install everything
 #    bash mailserver.sh dns       # print the DNS records to add
-#    bash mailserver.sh ssl       # step 2 (after DNS works): real HTTPS certs
+#    bash mailserver.sh ssl       # step 2 (after DNS works): SSL for SMTP/IMAP
 #    bash mailserver.sh status    # health check
 # =====================================================================
 set -uo pipefail
@@ -22,7 +23,7 @@ ADMINHOST="mailadmin.mamandmam.bd"
 DOMAINS=(mamandmam.bd aho.bd sjn.bd alhaqqint.com)
 BASE="/opt/mailserver"
 CRED="/root/mailserver-credentials.txt"
-ADMIN_EMAIL="info@mamandmam.bd"
+MAILCADDY="/etc/caddy/mail.caddy"
 
 G='\033[1;32m'; Y='\033[1;33m'; R='\033[1;31m'; N='\033[0m'
 ok()   { echo -e "${G}[OK]${N} $*"; }
@@ -31,7 +32,7 @@ die()  { echo -e "${R}[X]${N} $*"; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "root হিসেবে চালান"
 
-webmail_hosts() { for d in "${DOMAINS[@]}"; do echo -n "mail.$d "; done; }
+webmail_hosts() { local s=""; for d in "${DOMAINS[@]}"; do s+="mail.$d, "; done; echo "${s%, }"; }
 
 admin_pass() { grep -oP '^ADMIN_PASS=\K.*' "$CRED" 2>/dev/null; }
 
@@ -45,6 +46,27 @@ api() { # api METHOD PATH [JSON]
   fi
 }
 
+# Find the Caddyfile and Caddy's data folder from the running process
+caddy_pid()  { pgrep -xo caddy; }
+caddyfile() {
+  local pid args f
+  pid="$(caddy_pid)" || return 1
+  args="$(tr '\0' ' ' < /proc/$pid/cmdline)"
+  f="$(echo "$args" | grep -oP -- '--config[= ]\K\S+')"
+  [ -z "$f" ] && f="/etc/caddy/Caddyfile"
+  case "$f" in /*) ;; *) f="$(readlink -f /proc/$pid/cwd)/$f";; esac
+  echo "$f"
+}
+caddy_data() {
+  local pid home
+  pid="$(caddy_pid)" || return 1
+  home="$(tr '\0' '\n' < /proc/$pid/environ 2>/dev/null | grep -oP '^XDG_DATA_HOME=\K.*')"
+  [ -n "$home" ] && { echo "$home/caddy"; return; }
+  home="$(tr '\0' '\n' < /proc/$pid/environ 2>/dev/null | grep -oP '^HOME=\K.*')"
+  [ -z "$home" ] && home="$(getent passwd "$(ps -o user= -p "$pid" | tr -d ' ')" | cut -d: -f6)"
+  echo "${home:-/root}/.local/share/caddy"
+}
+
 # ---------------------------------------------------------------------
 do_install() {
   echo "== 1. পরীক্ষা =="
@@ -52,12 +74,21 @@ do_install() {
   apt-get update -qq
   apt-get install -y -qq curl ca-certificates dnsutils jq >/dev/null
 
-  # Web server on 80/443 must be nginx (we only add files to it)
-  if ! command -v nginx >/dev/null; then
-    echo "Port 80/443 এ যা চলছে:"; ss -ltnp | grep -E ':(80|443)\s' || true
-    die "nginx পাওয়া যায়নি। এই আউটপুটের স্ক্রিনশট Claude কে দিন।"
+  local pid CF CDATA
+  pid="$(caddy_pid)" || {
+    ss -ltnp | grep -E ':(80|443)\s'
+    die "Caddy চলছে না। স্ক্রিনশট Claude কে দিন।"
+  }
+  if grep -qE 'docker|containerd' "/proc/$pid/cgroup" 2>/dev/null; then
+    die "Caddy Docker এর ভেতরে চলছে — এই স্ক্রিপ্ট সেটা সাপোর্ট করে না। স্ক্রিনশট Claude কে দিন।"
   fi
-  ok "nginx আছে"
+  CF="$(caddyfile)"
+  [ -f "$CF" ] || die "Caddyfile পাওয়া যায়নি ($CF)। স্ক্রিনশট Claude কে দিন।"
+  case "$CF" in *.json) die "Caddy JSON কনফিগ ব্যবহার করছে ($CF)। স্ক্রিনশট Claude কে দিন।";; esac
+  CDATA="$(caddy_data)"
+  ok "Caddy আছে — কনফিগ: $CF"
+  ok "Caddy ডেটা ফোল্ডার: $CDATA"
+  mkdir -p "$CDATA"
 
   # Something else already on port 25 (e.g. old postfix for OTP mails)?
   if ss -ltn | grep -qE '(0\.0\.0\.0|\*|\[::\]):25\s'; then
@@ -120,7 +151,7 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - ./stalwart:/opt/stalwart
-      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - ${CDATA}:/caddy-data:ro
     networks: [mailnet]
 
   roundcube:
@@ -146,7 +177,6 @@ services:
 networks:
   mailnet: {}
 YML
-  mkdir -p /etc/letsencrypt
   (cd "$BASE" && docker compose up -d) || die "কন্টেইনার চালু হয়নি"
 
   echo "Stalwart চালু হওয়ার অপেক্ষা..."
@@ -171,38 +201,33 @@ YML
   done
   api GET /reload >/dev/null
 
-  echo "== 5. nginx (শুধু নতুন mail-*.conf ফাইল) =="
-  cat > /etc/nginx/sites-available/mail-webmail.conf <<NG
-server {
-    listen 80;
-    server_name $(webmail_hosts);
-    client_max_body_size 30M;
-    location / {
-        proxy_pass http://127.0.0.1:8888;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+  echo "== 5. Caddy (শুধু নতুন mail.caddy ফাইল + import লাইন) =="
+  mkdir -p "$(dirname "$MAILCADDY")"
+  cat > "$MAILCADDY" <<CADDY
+# Webmail (Roundcube) — added by mailserver.sh
+$(webmail_hosts) {
+	request_body {
+		max_size 30MB
+	}
+	reverse_proxy 127.0.0.1:8888
 }
-NG
-  cat > /etc/nginx/sites-available/mail-admin.conf <<NG
-server {
-    listen 80;
-    server_name ${ADMINHOST};
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto \$scheme;
-    }
+
+# Mail admin panel (Stalwart) — added by mailserver.sh
+${ADMINHOST} {
+	reverse_proxy 127.0.0.1:8080
 }
-NG
-  ln -sf /etc/nginx/sites-available/mail-webmail.conf /etc/nginx/sites-enabled/
-  ln -sf /etc/nginx/sites-available/mail-admin.conf  /etc/nginx/sites-enabled/
-  if nginx -t 2>/dev/null; then systemctl reload nginx; ok "nginx আপডেট হয়েছে"
+CADDY
+  local BK="${CF}.before-mail.$(date +%Y%m%d%H%M%S)"
+  cp -a "$CF" "$BK"
+  grep -qF "import $MAILCADDY" "$CF" || printf '\nimport %s\n' "$MAILCADDY" >> "$CF"
+  if caddy validate --config "$CF" --adapter caddyfile >/tmp/caddy-validate.log 2>&1; then
+    if systemctl is-active --quiet caddy; then systemctl reload caddy
+    else caddy reload --config "$CF" --adapter caddyfile; fi
+    ok "Caddy আপডেট হয়েছে (ব্যাকআপ: $BK)"
   else
-    rm -f /etc/nginx/sites-enabled/mail-webmail.conf /etc/nginx/sites-enabled/mail-admin.conf
-    nginx -t; die "nginx কনফিগে সমস্যা — কিছু বদলানো হয়নি, স্ক্রিনশট Claude কে দিন"
+    cp -a "$BK" "$CF"
+    tail -5 /tmp/caddy-validate.log
+    die "Caddy কনফিগে সমস্যা — আগের Caddyfile ফেরত দেওয়া হয়েছে। স্ক্রিনশট Claude কে দিন।"
   fi
 
   if ufw status 2>/dev/null | grep -q "Status: active"; then
@@ -210,9 +235,11 @@ NG
     ok "ufw পোর্ট খোলা হয়েছে"
   fi
 
+  # Weekly restart so Stalwart picks up Caddy's renewed certificate
+  echo "17 4 * * 1 root cd $BASE && docker compose restart stalwart >/dev/null 2>&1" > /etc/cron.d/stalwart-cert
   echo; ok "ইনস্টল শেষ।"; echo
   do_dns
-  echo -e "${Y}পরের ধাপ:${N} উপরের DNS রেকর্ডগুলো বসানোর পর চালান:  bash $0 ssl"
+  echo -e "${Y}পরের ধাপ:${N} উপরের DNS রেকর্ডগুলো বসানোর ১৫–৩০ মিনিট পর চালান:  bash $0 ssl"
 }
 
 # ---------------------------------------------------------------------
@@ -221,10 +248,8 @@ do_dns() {
   echo "(প্রতিটা ডোমেইনের DNS প্যানেলে যোগ করুন। পুরনো MX ও SPF মুছে দিন।)"
   for d in "${DOMAINS[@]}"; do
     echo; echo "########  $d  ########"
-    [ "$d" = "mamandmam.bd" ] && {
-      echo "A     mail                ${IP4}"
-      echo "A     mailadmin           ${IP4}"
-    } || echo "A     mail                ${IP4}"
+    echo "A     mail                ${IP4}"
+    [ "$d" = "mamandmam.bd" ] && echo "A     mailadmin           ${IP4}"
     echo "MX    @                   ${MAILHOST}   (priority 10)"
     echo "TXT   @                   v=spf1 mx a:${MAILHOST} ip4:${IP4} ~all"
     echo "TXT   _dmarc              v=DMARC1; p=none; rua=mailto:postmaster@$d"
@@ -239,30 +264,28 @@ do_dns() {
 
 # ---------------------------------------------------------------------
 do_ssl() {
-  apt-get install -y -qq certbot python3-certbot-nginx >/dev/null
-  local args=(-d "$MAILHOST" -d "$ADMINHOST")
-  for d in "${DOMAINS[@]}"; do [ "mail.$d" != "$MAILHOST" ] && args+=(-d "mail.$d"); done
+  local CDATA crt key
+  CDATA="$(caddy_data)"
   echo "DNS যাচাই:"
-  for h in "$MAILHOST" "$ADMINHOST" $(webmail_hosts); do
+  for h in "$MAILHOST" "$ADMINHOST" $(webmail_hosts | tr -d ','); do
     r="$(dig +short A "$h" | tail -1)"
     [ "$r" = "$IP4" ] && ok "$h → $r" || warn "$h → '${r:-কিছু না}' (এখনো ${IP4} না)"
   done
-  certbot --nginx --non-interactive --agree-tos -m "$ADMIN_EMAIL" \
-    --cert-name "$MAILHOST" --expand --redirect "${args[@]}" \
-    || die "SSL হয়নি — DNS এখনো ছড়ায়নি হয়তো। ১৫–৩০ মিনিট পরে আবার চালান।"
-  ok "HTTPS চালু"
+  echo "Caddy সার্টিফিকেট নিচ্ছে কিনা দেখছি..."
+  curl -s -o /dev/null --max-time 20 "https://${MAILHOST}" || true
+  for i in $(seq 1 20); do
+    crt="$(find "$CDATA/certificates" -name "${MAILHOST}.crt" 2>/dev/null | head -1)"
+    [ -n "$crt" ] && break; sleep 3
+  done
+  [ -n "$crt" ] || die "এখনো সার্টিফিকেট আসেনি — DNS ছড়ায়নি হয়তো। ১৫–৩০ মিনিট পরে আবার চালান।"
+  key="${crt%.crt}.key"
+  ok "সার্টিফিকেট পাওয়া গেছে: $crt"
 
-  # Give the same certificate to Stalwart (SMTP/IMAP)
-  local L="/etc/letsencrypt/live/${MAILHOST}"
-  api POST /settings "[{\"type\":\"insert\",\"prefix\":\"certificate.letsencrypt\",\"values\":[[\"cert\",\"%{file:${L}/fullchain.pem}%\"],[\"private-key\",\"%{file:${L}/privkey.pem}%\"],[\"default\",\"true\"]],\"assert_empty\":false}]" >/dev/null
+  # Path as seen inside the Stalwart container
+  crt="/caddy-data${crt#$CDATA}"; key="/caddy-data${key#$CDATA}"
+  api POST /settings "[{\"type\":\"insert\",\"prefix\":\"certificate.caddy\",\"values\":[[\"cert\",\"%{file:${crt}}%\"],[\"private-key\",\"%{file:${key}}%\"],[\"default\",\"true\"]],\"assert_empty\":false}]" >/dev/null
   (cd "$BASE" && docker compose restart stalwart) >/dev/null
-  # Re-apply after every renewal
-  cat > /etc/letsencrypt/renewal-hooks/deploy/stalwart.sh <<'H'
-#!/bin/sh
-cd /opt/mailserver && docker compose restart stalwart
-H
-  chmod +x /etc/letsencrypt/renewal-hooks/deploy/stalwart.sh
-  ok "মেইল সার্ভারেও SSL লাগানো হয়েছে"
+  ok "মেইল সার্ভারে (SMTP/IMAP) SSL লাগানো হয়েছে"
   do_status
 }
 
