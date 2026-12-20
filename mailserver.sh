@@ -69,6 +69,9 @@ services:
     hostname: ${MAILHOST}
     environment:
       STALWART_PUBLIC_URL: https://${ADMINHOST}
+    env_file:
+      - path: ./stalwart.env
+        required: false
     ports:
       - "${IP4}:25:25"
       - "${IP4}:465:465"
@@ -228,8 +231,22 @@ PHP
 }
 
 # ---------------------------------------------------------------------
+do_setpass() { # set your own setup password instead of the random one
+  local a b
+  read -rsp "নতুন সেটআপ পাসওয়ার্ড দিন (শুধু ইংরেজি অক্ষর ও সংখ্যা, কমপক্ষে ১২টা): " a; echo
+  read -rsp "আবার দিন: " b; echo
+  [ "$a" = "$b" ] || die "দুটো পাসওয়ার্ড মেলেনি"
+  [[ "$a" =~ ^[A-Za-z0-9]{12,}$ ]] || die "শুধু ইংরেজি অক্ষর ও সংখ্যা, কমপক্ষে ১২টা"
+  umask 077; printf 'STALWART_RECOVERY_ADMIN=admin:%s\n' "$a" > "$BASE/stalwart.env"
+  (cd "$BASE" && docker compose up -d --force-recreate stalwart) >/dev/null || die "Stalwart রিস্টার্ট হয়নি"
+  sleep 6
+  ok "পাসওয়ার্ড সেট হয়েছে। http://${IP4}:8080/admin এ username: admin আর এই পাসওয়ার্ড দিয়ে ঢুকুন।"
+}
+
+# ---------------------------------------------------------------------
 do_finish() {
   [ -s "$BASE/etc/config.json" ] || die "উইজার্ড এখনো শেষ হয়নি (config.json নেই)। আগে http://${IP4}:8080/admin এ সেটআপ শেষ করুন।"
+  rm -f "$BASE/stalwart.env"   # remove the temporary setup password
   write_compose
   (cd "$BASE" && docker compose up -d --force-recreate stalwart) >/dev/null || die "Stalwart রিস্টার্ট হয়নি"
   ufw status 2>/dev/null | grep -q "Status: active" && ufw delete allow 8080/tcp >/dev/null
@@ -297,6 +314,7 @@ do_check() {
 
 case "${1:-install}" in
   install) do_install ;;
+  setpass) do_setpass ;;
   finish)  do_finish ;;
   certs)   do_certs ;;
   status)  do_status ;;
