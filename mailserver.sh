@@ -240,8 +240,11 @@ do_setpass() { # set your own setup password instead of the random one
   [ "$a" = "$b" ] || die "দুটো পাসওয়ার্ড মেলেনি"
   [[ "$a" =~ ^[A-Za-z0-9]{12,}$ ]] || die "শুধু ইংরেজি অক্ষর ও সংখ্যা, কমপক্ষে ১২টা"
   umask 077; printf 'STALWART_RECOVERY_ADMIN=admin:%s\n' "$a" > "$BASE/stalwart.env"
-  (cd "$BASE" && docker compose up -d --force-recreate stalwart) >/dev/null || die "Stalwart রিস্টার্ট হয়নি"
+  [ -s "$BASE/etc/config.json" ] || write_compose wizard
+  (cd "$BASE" && docker compose up -d --force-recreate stalwart) || die "Stalwart রিস্টার্ট হয়নি"
   sleep 6
+  [ "$(docker exec stalwart printenv STALWART_RECOVERY_ADMIN 2>/dev/null | cut -d: -f1)" = "admin" ] \
+    && ok "কন্টেইনার নতুন পাসওয়ার্ড পেয়েছে" || die "কন্টেইনার পাসওয়ার্ড পায়নি — স্ক্রিনশট Claude কে দিন"
   ok "পাসওয়ার্ড সেট হয়েছে। http://${IP4}:8080/admin এ username: admin আর এই পাসওয়ার্ড দিয়ে ঢুকুন।"
 }
 
