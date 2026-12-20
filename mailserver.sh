@@ -57,8 +57,10 @@ caddy_data() {
 
 # Writes docker-compose.yml. $1 = "wizard" publishes 8080 on the public IP.
 write_compose() {
-  local WIZ=""
-  [ "${1:-}" = "wizard" ] && WIZ="      - \"${IP4}:8080:8080\""
+  local WIZ="" PUB="      STALWART_PUBLIC_URL: https://${ADMINHOST}"
+  # During the wizard: open 8080 on the IP and do NOT set a public URL,
+  # otherwise sign-in on http://IP:8080 is rejected.
+  [ "${1:-}" = "wizard" ] && { WIZ="      - \"${IP4}:8080:8080\""; PUB="      STALWART_LOG_LEVEL: info"; }
   cat > "$BASE/docker-compose.yml" <<YML
 services:
   stalwart:
@@ -68,7 +70,7 @@ services:
     restart: unless-stopped
     hostname: ${MAILHOST}
     environment:
-      STALWART_PUBLIC_URL: https://${ADMINHOST}
+${PUB}
     env_file:
       - path: ./stalwart.env
         required: false
