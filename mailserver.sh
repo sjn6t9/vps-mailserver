@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# =====================================================================
+#  Self-hosted mail server for: mamandmam.bd, aho.bd, sjn.bd, alhaqqint.com
+#  VPS: 201.18.199.223 (Ubuntu 24.04)  — mail host: mail.mamandmam.bd
+#
+#  Stalwart Mail Server (SMTP/IMAP, spam filter, DKIM, admin panel)
+#  + Roundcube webmail (Gmail-style inbox: send / receive / reply)
+#  Both run in Docker. Existing websites and nginx sites are NOT touched;
+#  only new nginx files named mail-*.conf are added.
+#
+#  Usage:
+#    bash mailserver.sh install   # step 1: install everything
+#    bash mailserver.sh dns       # print the DNS records to add
+#    bash mailserver.sh ssl       # step 2 (after DNS works): real HTTPS certs
+#    bash mailserver.sh status    # health check
+# =====================================================================
+set -uo pipefail
+
+IP4="201.18.199.223"
+MAILHOST="mail.mamandmam.bd"
+ADMINHOST="mailadmin.mamandmam.bd"
+DOMAINS=(mamandmam.bd aho.bd sjn.bd alhaqqint.com)
+BASE="/opt/mailserver"
+CRED="/root/mailserver-credentials.txt"
+ADMIN_EMAIL="info@mamandmam.bd"
+
+G='\033[1;32m'; Y='\033[1;33m'; R='\033[1;31m'; N='\033[0m'
+ok()   { echo -e "${G}[OK]${N} $*"; }
+warn() { echo -e "${Y}[!]${N} $*"; }
+die()  { echo -e "${R}[X]${N} $*"; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "root হিসেবে চালান"
+
+webmail_hosts() { for d in "${DOMAINS[@]}"; do echo -n "mail.$d "; done; }
+
+admin_pass() { grep -oP '^ADMIN_PASS=\K.*' "$CRED" 2>/dev/null; }
+
+api() { # api METHOD PATH [JSON]
+  local p; p="$(admin_pass)"
+  if [ -n "${3:-}" ]; then
+    curl -s -u "admin:$p" -X "$1" -H 'Content-Type: application/json' \
+      "http://127.0.0.1:8080/api$2" -d "$3"
+  else
+    curl -s -u "admin:$p" -X "$1" "http://127.0.0.1:8080/api$2"
+  fi
+}
+
+# ---------------------------------------------------------------------
+do_install() {
+  echo "== 1. পরীক্ষা =="
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq curl ca-certificates dnsutils jq >/dev/null
+
+  # Web server on 80/443 must be nginx (we only add files to it)
+  if ! command -v nginx >/dev/null; then
+    echo "Port 80/443 এ যা চলছে:"; ss -ltnp | grep -E ':(80|443)\s' || true
+    die "nginx পাওয়া যায়নি। এই আউটপুটের স্ক্রিনশট Claude কে দিন।"
+  fi
+  ok "nginx আছে"
+
+  # Something else already on port 25 (e.g. old postfix for OTP mails)?
+  if ss -ltn | grep -qE '(0\.0\.0\.0|\*|\[::\]):25\s'; then
+    if systemctl is-active --quiet postfix; then
+      warn "পুরনো postfix পাওয়া গেছে — এটাকে শুধু লোকাল (127.0.0.1) করে দিচ্ছি,"
+      warn "যাতে ওয়েবসাইটগুলোর OTP মেইল আগের মতোই যায়।"
+      postconf -e 'inet_interfaces = loopback-only'
+      systemctl restart postfix
+    else
+      ss -ltnp | grep ':25 '
+      die "port 25 অন্য কিছু ব্যবহার করছে। স্ক্রিনশট Claude কে দিন।"
+    fi
+  fi
+  ok "port 25 ফাঁকা"
+
+  echo "== 2. Docker =="
+  if ! command -v docker >/dev/null; then
+    curl -fsSL https://get.docker.com | sh >/dev/null || die "Docker ইনস্টল হয়নি"
+  fi
+  systemctl enable --now docker >/dev/null 2>&1
+  ok "Docker চালু"
+
+  echo "== 3. Stalwart + Roundcube =="
+  mkdir -p "$BASE"/{stalwart,roundcube/config,roundcube/db}
+  cat > "$BASE/roundcube/config/custom.inc.php" <<'PHP'
+<?php
+// Internal connection to Stalwart inside Docker network
+$config['imap_host'] = 'ssl://stalwart:993';
+$config['smtp_host'] = 'ssl://stalwart:465';
+$config['smtp_user'] = '%u';
+$config['smtp_pass'] = '%p';
+$ssl = ['ssl' => ['verify_peer' => false, 'verify_peer_name' => false, 'allow_self_signed' => true]];
+$config['imap_conn_options'] = $ssl;
+$config['smtp_conn_options'] = $ssl;
+$config['product_name'] = 'Webmail';
+$config['skin'] = 'elastic';
+$config['login_autocomplete'] = 2;
+$config['draft_autosave'] = 60;
+$config['mime_param_folding'] = 0;
+$config['create_default_folders'] = true;
+$config['plugins'] = ['archive', 'zipdownload', 'markasjunk', 'managesieve', 'newmail_notifier', 'emoticons'];
+$config['managesieve_host'] = 'tls://stalwart:4190';
+$config['managesieve_conn_options'] = $ssl;
+PHP
+
+  cat > "$BASE/docker-compose.yml" <<YML
+services:
+  stalwart:
+    image: stalwartlabs/stalwart:latest
+    container_name: stalwart
+    restart: unless-stopped
+    hostname: ${MAILHOST}
+    ports:
+      - "${IP4}:25:25"
+      - "${IP4}:465:465"
+      - "${IP4}:587:587"
+      - "${IP4}:993:993"
+      - "${IP4}:143:143"
+      - "${IP4}:4190:4190"
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./stalwart:/opt/stalwart
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    networks: [mailnet]
+
+  roundcube:
+    image: roundcube/roundcubemail:latest
+    container_name: roundcube
+    restart: unless-stopped
+    depends_on: [stalwart]
+    ports:
+      - "127.0.0.1:8888:80"
+    environment:
+      ROUNDCUBEMAIL_DEFAULT_HOST: ssl://stalwart
+      ROUNDCUBEMAIL_DEFAULT_PORT: "993"
+      ROUNDCUBEMAIL_SMTP_SERVER: ssl://stalwart
+      ROUNDCUBEMAIL_SMTP_PORT: "465"
+      ROUNDCUBEMAIL_DB_TYPE: sqlite
+      ROUNDCUBEMAIL_SKIN: elastic
+      ROUNDCUBEMAIL_UPLOAD_MAX_FILESIZE: 25M
+    volumes:
+      - ./roundcube/config:/var/roundcube/config
+      - ./roundcube/db:/var/roundcube/db
+    networks: [mailnet]
+
+networks:
+  mailnet: {}
+YML
+  mkdir -p /etc/letsencrypt
+  (cd "$BASE" && docker compose up -d) || die "কন্টেইনার চালু হয়নি"
+
+  echo "Stalwart চালু হওয়ার অপেক্ষা..."
+  for i in $(seq 1 40); do
+    curl -s -o /dev/null http://127.0.0.1:8080/login && break; sleep 3
+  done
+  PASS="$(docker logs stalwart 2>&1 | grep -oP "password '\K[^']+" | head -1)"
+  if [ -n "$PASS" ] && [ ! -s "$CRED" ]; then
+    umask 077
+    printf 'ADMIN_USER=admin\nADMIN_PASS=%s\nADMIN_URL=https://%s\n' "$PASS" "$ADMINHOST" > "$CRED"
+  fi
+  [ -s "$CRED" ] && ok "অ্যাডমিন পাসওয়ার্ড সেভ হয়েছে: $CRED" \
+                 || warn "অ্যাডমিন পাসওয়ার্ড পাওয়া যায়নি — 'docker logs stalwart' দেখুন"
+
+  echo "== 4. ডোমেইন + DKIM =="
+  api POST /settings "[{\"type\":\"insert\",\"prefix\":null,\"values\":[[\"server.hostname\",\"${MAILHOST}\"],[\"lookup.default.hostname\",\"${MAILHOST}\"]],\"assert_empty\":false}]" >/dev/null
+  for d in "${DOMAINS[@]}"; do
+    api POST /principal "{\"type\":\"domain\",\"name\":\"$d\",\"description\":\"$d\"}" >/dev/null
+    api POST /dkim "{\"id\":null,\"algorithm\":\"Rsa\",\"domain\":\"$d\",\"selector\":null}" >/dev/null
+    api POST /dkim "{\"id\":null,\"algorithm\":\"Ed25519\",\"domain\":\"$d\",\"selector\":null}" >/dev/null
+    ok "ডোমেইন যোগ হয়েছে: $d"
+  done
+  api GET /reload >/dev/null
+
+  echo "== 5. nginx (শুধু নতুন mail-*.conf ফাইল) =="
+  cat > /etc/nginx/sites-available/mail-webmail.conf <<NG
+server {
+    listen 80;
+    server_name $(webmail_hosts);
+    client_max_body_size 30M;
+    location / {
+        proxy_pass http://127.0.0.1:8888;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+NG
+  cat > /etc/nginx/sites-available/mail-admin.conf <<NG
+server {
+    listen 80;
+    server_name ${ADMINHOST};
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+}
+NG
+  ln -sf /etc/nginx/sites-available/mail-webmail.conf /etc/nginx/sites-enabled/
+  ln -sf /etc/nginx/sites-available/mail-admin.conf  /etc/nginx/sites-enabled/
+  if nginx -t 2>/dev/null; then systemctl reload nginx; ok "nginx আপডেট হয়েছে"
+  else
+    rm -f /etc/nginx/sites-enabled/mail-webmail.conf /etc/nginx/sites-enabled/mail-admin.conf
+    nginx -t; die "nginx কনফিগে সমস্যা — কিছু বদলানো হয়নি, স্ক্রিনশট Claude কে দিন"
+  fi
+
+  if ufw status 2>/dev/null | grep -q "Status: active"; then
+    for p in 25 465 587 993 143 4190 80 443; do ufw allow "$p/tcp" >/dev/null; done
+    ok "ufw পোর্ট খোলা হয়েছে"
+  fi
+
+  echo; ok "ইনস্টল শেষ।"; echo
+  do_dns
+  echo -e "${Y}পরের ধাপ:${N} উপরের DNS রেকর্ডগুলো বসানোর পর চালান:  bash $0 ssl"
+}
+
+# ---------------------------------------------------------------------
+do_dns() {
+  echo "================  DNS রেকর্ড  ================"
+  echo "(প্রতিটা ডোমেইনের DNS প্যানেলে যোগ করুন। পুরনো MX ও SPF মুছে দিন।)"
+  for d in "${DOMAINS[@]}"; do
+    echo; echo "########  $d  ########"
+    [ "$d" = "mamandmam.bd" ] && {
+      echo "A     mail                ${IP4}"
+      echo "A     mailadmin           ${IP4}"
+    } || echo "A     mail                ${IP4}"
+    echo "MX    @                   ${MAILHOST}   (priority 10)"
+    echo "TXT   @                   v=spf1 mx a:${MAILHOST} ip4:${IP4} ~all"
+    echo "TXT   _dmarc              v=DMARC1; p=none; rua=mailto:postmaster@$d"
+    if [ -s "$CRED" ]; then
+      api GET "/dns/records/$d" 2>/dev/null | jq -r '.data[]? |
+        select(.type=="TXT" and (.name|test("_domainkey"))) |
+        "TXT   \(.name|sub("\\.$";""))   \(.content)"' 2>/dev/null
+    fi
+  done
+  echo; echo "==============================================="
+}
+
+# ---------------------------------------------------------------------
+do_ssl() {
+  apt-get install -y -qq certbot python3-certbot-nginx >/dev/null
+  local args=(-d "$MAILHOST" -d "$ADMINHOST")
+  for d in "${DOMAINS[@]}"; do [ "mail.$d" != "$MAILHOST" ] && args+=(-d "mail.$d"); done
+  echo "DNS যাচাই:"
+  for h in "$MAILHOST" "$ADMINHOST" $(webmail_hosts); do
+    r="$(dig +short A "$h" | tail -1)"
+    [ "$r" = "$IP4" ] && ok "$h → $r" || warn "$h → '${r:-কিছু না}' (এখনো ${IP4} না)"
+  done
+  certbot --nginx --non-interactive --agree-tos -m "$ADMIN_EMAIL" \
+    --cert-name "$MAILHOST" --expand --redirect "${args[@]}" \
+    || die "SSL হয়নি — DNS এখনো ছড়ায়নি হয়তো। ১৫–৩০ মিনিট পরে আবার চালান।"
+  ok "HTTPS চালু"
+
+  # Give the same certificate to Stalwart (SMTP/IMAP)
+  local L="/etc/letsencrypt/live/${MAILHOST}"
+  api POST /settings "[{\"type\":\"insert\",\"prefix\":\"certificate.letsencrypt\",\"values\":[[\"cert\",\"%{file:${L}/fullchain.pem}%\"],[\"private-key\",\"%{file:${L}/privkey.pem}%\"],[\"default\",\"true\"]],\"assert_empty\":false}]" >/dev/null
+  (cd "$BASE" && docker compose restart stalwart) >/dev/null
+  # Re-apply after every renewal
+  cat > /etc/letsencrypt/renewal-hooks/deploy/stalwart.sh <<'H'
+#!/bin/sh
+cd /opt/mailserver && docker compose restart stalwart
+H
+  chmod +x /etc/letsencrypt/renewal-hooks/deploy/stalwart.sh
+  ok "মেইল সার্ভারেও SSL লাগানো হয়েছে"
+  do_status
+}
+
+# ---------------------------------------------------------------------
+do_status() {
+  echo "== কন্টেইনার =="; docker ps --format '{{.Names}}  {{.Status}}' | grep -E 'stalwart|roundcube'
+  echo "== পোর্ট =="
+  for p in 25 465 587 993; do
+    timeout 3 bash -c "echo > /dev/tcp/${IP4}/$p" 2>/dev/null && ok "port $p খোলা" || warn "port $p বন্ধ"
+  done
+  echo "== বাইরে পাঠানো (port 25 outbound) =="
+  timeout 6 bash -c 'echo > /dev/tcp/gmail-smtp-in.l.google.com/25' 2>/dev/null \
+    && ok "Gmail এর সার্ভারে পৌঁছানো যায়" || warn "outbound 25 বন্ধ মনে হচ্ছে"
+  echo "== DNS =="
+  for d in "${DOMAINS[@]}"; do echo "$d MX: $(dig +short MX "$d" | tr '\n' ' ')"; done
+  echo "PTR: $(dig +short -x "$IP4")"
+  [ -s "$CRED" ] && echo "অ্যাডমিন লগইন তথ্য: cat $CRED"
+}
+
+case "${1:-install}" in
+  install) do_install ;;
+  dns)     do_dns ;;
+  ssl)     do_ssl ;;
+  status)  do_status ;;
+  *) echo "Usage: $0 install|dns|ssl|status" ;;
+esac
