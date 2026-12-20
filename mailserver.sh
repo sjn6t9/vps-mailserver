@@ -305,8 +305,26 @@ do_status() {
   [ -s "$CRED" ] && echo "অ্যাডমিন লগইন তথ্য: cat $CRED"
 }
 
+# ---------------------------------------------------------------------
+do_check() { # diagnostics, never prints the password
+  echo "== কন্টেইনার =="; docker ps --format '{{.Names}}  {{.Status}}' | grep -E 'stalwart|roundcube'
+  echo "== পাসওয়ার্ড ফাইল =="; [ -s "$CRED" ] && ok "আছে" || warn "নেই"
+  echo "== Stalwart লগ (শেষ ১৫ লাইন) =="
+  docker logs stalwart 2>&1 | grep -viE "password" | tail -15 | cut -c1-160
+  echo "== API: লগইন =="
+  curl -s -o /dev/null -w "HTTP %{http_code}\n" -u "admin:$(admin_pass)" "http://127.0.0.1:8080/api/principal?types=domain"
+  echo "== API: ডোমেইন তালিকা =="
+  api GET "/principal?types=domain" | cut -c1-300; echo
+  echo "== API: DNS (mamandmam.bd) =="
+  api GET "/dns/records/mamandmam.bd" | cut -c1-400; echo
+  echo "== Webmail / Admin (লোকাল) =="
+  curl -s -o /dev/null -w "webmail HTTP %{http_code}\n" http://127.0.0.1:8888/
+  curl -s -o /dev/null -w "admin   HTTP %{http_code}\n" http://127.0.0.1:8080/login
+}
+
 case "${1:-install}" in
   install) do_install ;;
+  check)   do_check ;;
   dns)     do_dns ;;
   ssl)     do_ssl ;;
   status)  do_status ;;
