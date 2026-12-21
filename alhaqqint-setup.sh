@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# www.alhaqqint.com setup for the VPS. Adds one site to the existing Caddy.
+# Other websites and the mail server are not changed. Run as root.
+set -uo pipefail
+C=/etc/caddy/Caddyfile
+A=/etc/caddy/alhaqqint.caddy
+W=/var/www/alhaqqint.com
+[ "$(id -u)" = 0 ] || { echo "Run as root"; exit 1; }
+[ -f "$C" ] || { echo "Caddyfile not found: $C"; exit 1; }
+
+# 1. Website files (index.html and style.css, packed)
+mkdir -p "$W"
+base64 -d <<'DATA' | tar xzf - -C "$W" --no-same-owner || { echo "Unpack failed"; exit 1; }
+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
+KlSoUKFChQp9YvoDSYqzwQB4AAA=
+DATA
+chmod 755 "$W"; chmod 644 "$W/index.html" "$W/style.css"
+
+# 2. Caddy: www shows the site, the bare domain goes to www
+B="$C.before-alhaqqint.$(date +%Y%m%d%H%M%S)"
+cp -a "$C" "$B"
+[ -f "$A" ] && cp -a "$A" "$A.old"
+cat > "$A" <<'CADDY'
+www.alhaqqint.com {
+	root * /var/www/alhaqqint.com
+	encode gzip
+	file_server
+}
+alhaqqint.com {
+	redir https://www.alhaqqint.com{uri} permanent
+}
+CADDY
+chmod 644 "$A"
+grep -qF "import $A" "$C" || printf '\nimport %s\n' "$A" >> "$C"
+
+# 3. Check the config first; on any problem put the old one back
+if caddy validate --config "$C" --adapter caddyfile >/tmp/alhaqqint-caddy.log 2>&1 && systemctl reload caddy; then
+  echo "OK: site installed. Checking HTTPS in 30 seconds..."
+  sleep 30
+  curl -sS -o /dev/null -w "www.alhaqqint.com -> %{http_code}\n" https://www.alhaqqint.com/
+else
+  cp -a "$B" "$C"
+  if [ -f "$A.old" ]; then mv "$A.old" "$A"; else rm -f "$A"; fi
+  tail -5 /tmp/alhaqqint-caddy.log
+  echo "FAILED: previous Caddy config restored"
+  exit 1
+fi
