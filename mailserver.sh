@@ -325,6 +325,25 @@ do_check() {
   curl -s -o /dev/null -w "webmail লোকাল HTTP %{http_code}\n" http://127.0.0.1:8888/
 }
 
+# ---------------------------------------------------------------------
+do_migrate() { # copy all old mail from another IMAP server into Stalwart
+  local src="${2:-199.188.206.41}" user p1 p2 d
+  read -rp "ইমেইল ঠিকানা (যেমন info@aho.bd): " user
+  [[ "$user" == *@*.* ]] || die "ঠিকানা ঠিক নয়"
+  read -rsp "পুরনো সার্ভারে ($src) এই ঠিকানার পাসওয়ার্ড: " p1; echo
+  read -rsp "নতুন সার্ভারে এই ঠিকানার পাসওয়ার্ড (অ্যাডমিন প্যানেলে যেটা দিয়েছেন): " p2; echo
+  d="$(mktemp -d)"; chmod 700 "$d"
+  printf '%s' "$p1" > "$d/p1"; printf '%s' "$p2" > "$d/p2"; chmod 644 "$d"/p1 "$d"/p2
+  echo "কপি শুরু হচ্ছে — মেইল বেশি হলে কয়েক মিনিট লাগতে পারে..."
+  docker run --rm -v "$d:/pw:ro" gilleslamiral/imapsync imapsync \
+    --host1 "$src" --port1 993 --ssl1 --sslargs1 SSL_verify_mode=0 --user1 "$user" --passfile1 /pw/p1 \
+    --host2 "$IP4" --port2 993 --ssl2 --sslargs2 SSL_verify_mode=0 --user2 "$user" --passfile2 /pw/p2 \
+    --automap --syncinternaldates --nolog --noreleasecheck 2>&1 | grep -E 'Host1: .*(folders|messages)|Host2: .*(folders|messages)|Messages transferred|Messages skipped|Total bytes transferred|Detected [0-9]+ errors|failure|Exiting with return value'
+  local rc=${PIPESTATUS[0]}
+  rm -rf "$d"
+  [ "$rc" = 0 ] && ok "$user — সব মেইল কপি হয়েছে" || warn "$user — কিছু সমস্যা হয়েছে (রিটার্ন কোড $rc), স্ক্রিনশট Claude কে দিন"
+}
+
 case "${1:-install}" in
   install) do_install ;;
   perms)   fix_perms ;;
@@ -333,5 +352,6 @@ case "${1:-install}" in
   certs)   do_certs ;;
   status)  do_status ;;
   check)   do_check ;;
+  migrate) do_migrate "$@" ;;
   *) echo "Usage: $0 install|finish|certs|status|check" ;;
 esac
