@@ -353,5 +353,6 @@ case "${1:-install}" in
   status)  do_status ;;
   check)   do_check ;;
   migrate) do_migrate "$@" ;;
+  share)   python3 "$(dirname "$0")/share.py" "$IP4" ;;
   *) echo "Usage: $0 install|finish|certs|status|check" ;;
 esac
