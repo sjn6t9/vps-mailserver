@@ -1,0 +1,22 @@
+{
+  "name": "sjn-mail",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/instrument-sans": "^6.0.0",
+    "@fontsource-variable/noto-sans-bengali": "^6.0.0",
+    "dompurify": "^3.5.2",
+    "imapflow": "^2.15.2",
+    "mailparser": "^3.15.16",
+    "nodemailer": "^11.4.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

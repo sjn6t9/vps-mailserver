@@ -33,7 +33,8 @@ die()  { echo -e "${R}[X]${N} $*"; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "root হিসেবে চালান"
 
-webmail_hosts() { local s=""; for d in "${DOMAINS[@]}"; do s+="mail.$d, "; done; echo "${s%, }"; }
+# mail.sjn.bd is left out once SJN Mail (webmail/install.sh) serves it
+webmail_hosts() { local s=""; for d in "${DOMAINS[@]}"; do [ -f /etc/caddy/sjnmail.caddy ] && [ "$d" = sjn.bd ] && continue; s+="mail.$d, "; done; echo "${s%, }"; }
 
 caddy_pid() { pgrep -xo caddy; }
 caddyfile() {
