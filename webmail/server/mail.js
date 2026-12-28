@@ -18,6 +18,16 @@ export const PROVIDERS = {
   outlook: { imap: 'outlook.office365.com', smtp: 'smtp.office365.com' },
   yahoo: { imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
 };
+// Finds where a mailbox lives from its domain's public mail records.
+export async function detect(email) {
+  const domain = email.split('@')[1]; let mx = [];
+  try { mx = (await dns.resolveMx(domain)).sort((a, b) => a.priority - b.priority).map((x) => x.exchange.toLowerCase()); } catch { return ''; }
+  if (mx.some((h) => /(^|\.)hostinger\.com$/.test(h))) return 'hostinger';
+  if (mx.some((h) => /(^|\.)google(mail)?\.com$/.test(h))) return 'gmail';
+  if (mx.some((h) => /\.outlook\.com$/.test(h))) return 'outlook';
+  if (mx.some((h) => /\.yahoodns\.net$/.test(h))) return 'yahoo';
+  const own = (process.env.OWN_MX || 'mail.mamandmam.bd').split(','); return mx.some((h) => own.includes(h)) ? 'own' : '';
+}
 const PAGE = 40;
 const friendly = (message, status = 400) => Object.assign(new Error(message), { friendly: true, status });
 
@@ -127,7 +137,7 @@ function snippet(buf, node) {
   else t = buf;
   try { t = new TextDecoder(node.parameters?.charset || 'utf-8').decode(t); } catch { t = t.toString('utf8'); }
   if (node.type === 'text/html') t = t.replace(/<(style|script|head|title)[\s\S]*?(<\/\1>|$)/gi, ' ').replace(/<!--[\s\S]*?(-->|$)/g, ' ').replace(/<[^>]*(>|$)/g, ' ').replace(/&(#?\w+);/g, (m, k) => ENT[k] ?? (k[0] === '#' ? String.fromCodePoint(Math.min(0x10ffff, +(k[1] === 'x' ? '0' + k.slice(1) : k.slice(1)) || 32)) : ' '));
-  return t.replace(/\ufffd+$/, '').replace(/https?:\/\/\S{40,}/g, '').replace(/[\s\u200b-\u200f\u034f\ufeff\u00ad]+/g, ' ').trim().slice(0, 180);
+  return t.replace(/\ufffd+$/, '').replace(/https?:\/\/\S{40,}/g, '').replace(/[=_*~#\-–—]{4,}/g, ' ').replace(/[\s\u200b-\u200f\u034f\ufeff\u00ad]+/g, ' ').trim().slice(0, 180);
 }
 async function rows(c, acc, path, range, uid) {
   const out = []; const need = new Map();

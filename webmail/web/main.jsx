@@ -2,8 +2,9 @@ import { createRoot } from 'react-dom/client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, setSignOut } from './api.js';
 import { Avatar, Ctx, Icon, IconButton, Menu, PhotoButton, Sheet, useApp, when, who } from './ui.jsx';
-import { Compose, blankDraft, draftFrom } from './compose.jsx';
+import { Compose, blankDraft, draftFrom, faces, makeFace, signature } from './compose.jsx';
 import { LABEL, Reader } from './reader.jsx';
+import { cleanFragment, textToHtml } from './html.js';
 import './app.css';
 
 const Mark = ({ size = 34 }) => <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true"><path d="M6 21 32 39l26-18v26a6 6 0 0 1-6 6H12a6 6 0 0 1-6-6z" fill="#fff" /><path d="M7 15a6 6 0 0 1 5-3h40a6 6 0 0 1 5 3L32 32z" fill="#7f94ff" /></svg>;
@@ -20,10 +21,11 @@ function SignIn({ onDone }) {
 
 const PLACES = [['own', 'My own mail server'], ['hostinger', 'Hostinger'], ['gmail', 'Gmail'], ['outlook', 'Outlook'], ['yahoo', 'Yahoo'], ['custom', 'Another server']];
 function AddMailbox({ account, onDone }) {
-  const [place, setPlace] = useState('own'); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const [place, setPlace] = useState('own'); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [found, setFound] = useState('');
+  const look = async (e) => { const v = e.target.value.trim(); setFound(''); if (!/^\S+@\S+\.\S+$/.test(v)) return; try { const { provider } = await api.get('detect', { email: v }); if (provider) { setPlace(provider); setFound(provider); } } catch {} };
   return <form className="stack" onSubmit={async (e) => { e.preventDefault(); const f = e.target; setBusy(true); setErr(''); try { await api.post('accounts', { email: account?.email || f.email.value, password: f.password.value, name: account ? undefined : f.name_.value, provider: account?.external ? undefined : place, imap: f.imap?.value, smtp: f.smtp?.value }); onDone(); } catch (x) { setErr(x.message); setBusy(false); } }}>
-    {!account && <><fieldset><legend>Where is this mailbox?</legend><div className="pick">{PLACES.map(([k, t]) => <label key={k} className={place === k ? 'on' : ''}><input type="radio" name="place" checked={place === k} onChange={() => setPlace(k)} />{t}</label>)}</div></fieldset>
-      <label>Email<input name="email" type="email" autoComplete="off" autoCapitalize="off" required autoFocus /></label><label>Name people will see<input name="name_" placeholder="For example, MAM & MAM Overseas" /></label></>}
+    {!account && <><label>Email<input name="email" type="email" autoComplete="off" autoCapitalize="off" required autoFocus onBlur={look} /></label><fieldset><legend>Where is this mailbox?</legend><div className="pick">{PLACES.map(([k, t]) => <label key={k} className={place === k ? 'on' : ''}><input type="radio" name="place" checked={place === k} onChange={() => setPlace(k)} />{t}</label>)}</div>{found && <p className="hint found">Found: this mailbox is on {found === 'own' ? 'your own mail server' : PLACES.find((p) => p[0] === found)[1]}.</p>}</fieldset>
+      <label>Name people will see<input name="name_" placeholder="For example, MAM & MAM Overseas" /></label></>}
     <label>Password<input name="password" type="password" autoComplete="new-password" required autoFocus={!!account} /></label>
     {['gmail', 'yahoo'].includes(place) && <p className="hint">{place === 'gmail' ? 'Google' : 'Yahoo'} needs an app password here, not your usual password. Create one in your {place === 'gmail' ? 'Google' : 'Yahoo'} account under Security.</p>}
     {place === 'outlook' && <p className="hint">Microsoft has switched off password sign-in for most Outlook accounts, so this may be refused.</p>}
@@ -32,11 +34,14 @@ function AddMailbox({ account, onDone }) {
 }
 
 function Mailbox({ a, onBack, reload }) {
-  const { photos, setPhoto, toast } = useApp(); const [name, setName] = useState(a.name); const [sig, setSig] = useState(a.signature); const [sure, setSure] = useState(false);
+  const { photos, setPhoto, toast } = useApp(); const [name, setName] = useState(a.name); const [sig, setSig] = useState(a.signature); const [sure, setSure] = useState(false); const [show, setShow] = useState(a.showPhoto);
   return <div className="stack"><button type="button" className="btn quiet backline" onClick={onBack}><Icon n="back" size={18} />All mailboxes</button>
     <div className="profile"><PhotoButton email={a.email} className="bigface"><Avatar email={a.email} name={a.name} color={a.color} size={104} /><span><Icon n="camera" size={18} /></span></PhotoButton><div><b>{a.name || a.email}</b><small>{a.email}</small><div className="row"><PhotoButton email={a.email}>{photos[a.email] ? 'Change picture' : 'Add a picture'}</PhotoButton>{photos[a.email] && <button type="button" className="btn quiet" onClick={() => setPhoto(a.email, null).then(() => toast('Picture removed'))}>Remove</button>}</div></div></div>
     <label>Name people will see<input value={name} onChange={(e) => setName(e.target.value)} /></label><label>Signature<textarea rows={5} value={sig} onChange={(e) => setSig(e.target.value)} placeholder="Added under every message you write from this mailbox" /></label>
-    <div className="row"><button type="button" className="btn main" onClick={async () => { try { await api.post('accounts/update', { id: a.id, name, signature: sig }); await reload(); toast('Mailbox saved'); onBack(); } catch (e) { toast(e.message); } }}>Save</button>
+    <label className="switch"><input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} /><span>Send my picture with my mail<small>It appears beside your signature, in every mail app</small></span></label>
+    {photos[a.email] && show && <div className="look"><small>People will see this under your message</small><div dangerouslySetInnerHTML={{ __html: signature({ ...a, name, signature: sig, showPhoto: true }) }} /></div>}
+    <details className="gmailhelp"><summary>Show it beside my name in Gmail too</summary><p>Gmail takes that small picture from a Google account with the same address, not from the mail. It is free:</p><ol><li><a href="https://accounts.google.com/SignUpWithoutGmail" target="_blank" rel="noopener noreferrer">Create a Google account</a> and choose to use your existing email, {a.email}.</li><li>Google sends a code to this inbox. Type it in on Google’s page.</li><li>Add the same picture to that Google account and let anyone see it.</li></ol><p>It can take a few days, and Google decides where it shows.</p></details>
+    <div className="row"><button type="button" className="btn main" onClick={async () => { try { await api.post('accounts/update', { id: a.id, name, signature: sig, showPhoto: show }); await reload(); toast('Mailbox saved'); onBack(); } catch (e) { toast(e.message); } }}>Save</button>
       {!a.primary && <button type="button" className="btn danger" onClick={async () => { if (!sure) return setSure(true); try { await api.post('accounts/remove', { id: a.id }); await reload(); toast('Mailbox removed from this app'); onBack(); } catch (e) { toast(e.message); } }}>{sure ? 'Yes, remove it' : 'Remove from this app'}</button>}</div>
     {sure && <p className="hint">The mail stays on the server. You can add the mailbox again at any time.</p>}</div>;
 }
@@ -127,6 +132,9 @@ function Mail({ me, reload, signOut }) {
   }, [data.messages, contacts, accounts]);
   const setPhoto = async (email, blob) => { const r = await api.photo(email, blob); setPhotos((p) => { const n = { ...p }; r.version ? (n[email] = r.version) : delete n[email]; return n; }); };
 
+  const [, drawn] = useState(0);
+  useEffect(() => { for (const a of accounts) { if (photos[a.email]) makeFace(a.email, api.photoUrl(a.email, photos[a.email])).then(() => drawn((n) => n + 1)).catch(() => {}); else delete faces[a.email]; } }, [photos, accounts]);
+
   // The phone's back button closes what is open.
   const layer = open || drawer || sheet || writing.length ? 1 : 0;
   useEffect(() => { if (layer && !history.state?.layer) try { history.pushState({ layer: 1 }, ''); } catch {} }, [layer]);
@@ -151,7 +159,7 @@ function Mail({ me, reload, signOut }) {
   };
   const openGroup = async (g) => {
     const m = g.items[0];
-    if (m.draft) { try { const d = await api.get('message', { acc: m.acc, path: m.path, uid: m.uid }); write({ acc: m.acc, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, html: d.html || d.text, inReplyTo: d.refs.at(-1), references: d.refs, files: d.files.filter((f) => !f.inline).map((f) => ({ name: f.name, size: f.size, from: { acc: m.acc, path: m.path, uid: m.uid, i: f.i } })), draft: { acc: m.acc, path: m.path, uid: m.uid } }); } catch (e) { toast(e.message); } return; }
+    if (m.draft) { try { const d = await api.get('message', { acc: m.acc, path: m.path, uid: m.uid }); write({ acc: m.acc, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, html: d.html ? cleanFragment(d.html) : textToHtml(d.text), inReplyTo: d.refs.at(-1), references: d.refs, files: d.files.filter((f) => !f.inline).map((f) => ({ name: f.name, size: f.size, from: { acc: m.acc, path: m.path, uid: m.uid, i: f.i } })), draft: { acc: m.acc, path: m.path, uid: m.uid } }); } catch (e) { toast(e.message); } return; }
     setOpen(g); setData((d) => ({ ...d, messages: d.messages.map((x) => (g.items.some((i) => same(i, x)) ? { ...x, seen: true } : x)) })); const rest = g.items.slice(1).filter((x) => !x.seen); if (rest.length) api.post('action', { items: rest, action: 'read' }).catch(() => {}); setTimeout(() => reloadFolders().catch(() => {}), 1200);
   };
   const write = (d) => { setWriting((w) => [...w.slice(-1), { id: Math.random(), d }]); };

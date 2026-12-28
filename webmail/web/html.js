@@ -21,6 +21,6 @@ export function clean(html, images) {
   return { css, html: b.outerHTML, blocked };
 }
 // For text that goes into the editor: no page styles, so it cannot restyle the app.
-export const cleanFragment = (html) => { allow = true; const r = DOMPurify.sanitize(html, { ...BASE, FORBID_TAGS: [...BASE.FORBID_TAGS, 'style', 'title'], FORBID_ATTR: ['autofocus', 'class', 'id'] }); allow = false; return r; };
+export const cleanFragment = (html) => { allow = true; const r = DOMPurify.sanitize(html, { ...BASE, FORBID_TAGS: [...BASE.FORBID_TAGS, 'style', 'title'], FORBID_ATTR: ['autofocus', 'class', 'id'], ADD_ATTR: ['data-sig'] }); allow = false; return r; };
 export const escape = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 export const textToHtml = (t) => escape(t).replace(/\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)'"\]]/g, (u) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`).replace(/\n/g, '<br>');

@@ -26,7 +26,19 @@ function People({ label, value, onChange, contacts, autoFocus, children }) {
   </div>;
 }
 
-const signature = (a) => (a?.signature ? `<div data-sig="1">${a.signature.includes('<') ? cleanFragment(a.signature) : textToHtml(a.signature)}</div>` : '');
+// The picture goes into the message itself, so every mail app can show it.
+export const faces = {};
+export async function makeFace(email, url) {
+  if (faces[email]?.url === url) return; faces[email] = { url };
+  const img = new Image(); img.src = url; await img.decode();
+  const c = document.createElement('canvas'); c.width = c.height = 144; const g = c.getContext('2d'); g.beginPath(); g.arc(72, 72, 72, 0, 7); g.clip(); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, 144, 144);
+  if (faces[email]?.url === url) faces[email].src = c.toDataURL('image/png');
+}
+export function signature(a) {
+  if (!a) return ''; const words = a.signature ? (a.signature.includes('<') ? cleanFragment(a.signature) : textToHtml(a.signature)) : ''; const face = a.showPhoto && faces[a.email]?.src;
+  if (!face) return words ? `<div data-sig="1">${words}</div>` : '';
+  return `<div data-sig="1"><table cellpadding="0" cellspacing="0" border="0" role="presentation"><tbody><tr><td valign="top" style="padding:4px 14px 0 0"><img src="${face}" width="60" height="60" alt="${escape(a.name || a.email)}" style="display:block;width:60px;height:60px;border-radius:30px"></td><td valign="middle" style="line-height:1.45">${words || `${a.name ? `<b>${escape(a.name)}</b><br>` : ''}${escape(a.email)}`}</td></tr></tbody></table></div>`;
+}
 // Works out recipients, subject and quoted text for a reply or a forward.
 export function draftFrom(kind, m, accounts) {
   const mine = new Set(accounts.map((a) => a.email)); const acc = m.acc; const mineHere = accounts.find((a) => a.id === acc);

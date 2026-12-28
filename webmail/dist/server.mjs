@@ -60280,6 +60280,21 @@ var PROVIDERS = {
   outlook: { imap: "outlook.office365.com", smtp: "smtp.office365.com" },
   yahoo: { imap: "imap.mail.yahoo.com", smtp: "smtp.mail.yahoo.com" }
 };
+async function detect(email) {
+  const domain = email.split("@")[1];
+  let mx = [];
+  try {
+    mx = (await dns4.resolveMx(domain)).sort((a, b) => a.priority - b.priority).map((x) => x.exchange.toLowerCase());
+  } catch {
+    return "";
+  }
+  if (mx.some((h) => /(^|\.)hostinger\.com$/.test(h))) return "hostinger";
+  if (mx.some((h) => /(^|\.)google(mail)?\.com$/.test(h))) return "gmail";
+  if (mx.some((h) => /\.outlook\.com$/.test(h))) return "outlook";
+  if (mx.some((h) => /\.yahoodns\.net$/.test(h))) return "yahoo";
+  const own = (process.env.OWN_MX || "mail.mamandmam.bd").split(",");
+  return mx.some((h) => own.includes(h)) ? "own" : "";
+}
 var PAGE = 40;
 var friendly = (message, status2 = 400) => Object.assign(new Error(message), { friendly: true, status: status2 });
 var blocked = new net8.BlockList();
@@ -60445,7 +60460,7 @@ function snippet(buf, node) {
     t = t.toString("utf8");
   }
   if (node.type === "text/html") t = t.replace(/<(style|script|head|title)[\s\S]*?(<\/\1>|$)/gi, " ").replace(/<!--[\s\S]*?(-->|$)/g, " ").replace(/<[^>]*(>|$)/g, " ").replace(/&(#?\w+);/g, (m, k) => ENT[k] ?? (k[0] === "#" ? String.fromCodePoint(Math.min(1114111, +(k[1] === "x" ? "0" + k.slice(1) : k.slice(1)) || 32)) : " "));
-  return t.replace(/\ufffd+$/, "").replace(/https?:\/\/\S{40,}/g, "").replace(/[\s\u200b-\u200f\u034f\ufeff\u00ad]+/g, " ").trim().slice(0, 180);
+  return t.replace(/\ufffd+$/, "").replace(/https?:\/\/\S{40,}/g, "").replace(/[=_*~#\-–—]{4,}/g, " ").replace(/[\s\u200b-\u200f\u034f\ufeff\u00ad]+/g, " ").trim().slice(0, 180);
 }
 async function rows(c, acc, path5, range, uid) {
   const out = [];
@@ -60971,6 +60986,7 @@ var publicAccount = (a, s) => ({
   email: a.email,
   name: a.name,
   signature: a.signature || "",
+  showPhoto: a.showPhoto !== false,
   color: a.color,
   external: !!a.host,
   primary: a.email === s.owner,
@@ -61008,6 +61024,7 @@ var routes = {
     saveUser(s.user);
     return { settings: s.user.settings };
   },
+  "GET /api/detect": async ({ q }) => ({ provider: await detect(cleanEmail(q.get("email"))) }),
   "POST /api/accounts": async ({ req, s }) => {
     const b = await readJson2(req, 1e4);
     const email = cleanEmail(b.email);
@@ -61045,6 +61062,7 @@ var routes = {
     const a = account(s, b.id);
     if (b.name !== void 0) a.name = text(b.name, 80);
     if (b.signature !== void 0) a.signature = String(b.signature).slice(0, 1e5);
+    if (typeof b.showPhoto === "boolean") a.showPhoto = b.showPhoto;
     if (/^#[0-9a-f]{6}$/i.test(b.color || "")) a.color = b.color;
     saveUser(s.user);
     return { account: publicAccount(a, s) };

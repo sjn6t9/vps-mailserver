@@ -96,7 +96,7 @@ async function check(acc, password, limits) {
   }
 }
 const publicAccount = (a, s) => ({
-  id: a.id, email: a.email, name: a.name, signature: a.signature || '', color: a.color,
+  id: a.id, email: a.email, name: a.name, signature: a.signature || '', showPhoto: a.showPhoto !== false, color: a.color,
   external: !!a.host, primary: a.email === s.owner, needsPassword: !s.passwords[a.id],
 });
 
@@ -130,6 +130,7 @@ const routes = {
     return { settings: s.user.settings };
   },
 
+  'GET /api/detect': async ({ q }) => ({ provider: await mail.detect(cleanEmail(q.get('email'))) }),
   'POST /api/accounts': async ({ req, s }) => {
     const b = await readJson(req, 10e3); const email = cleanEmail(b.email); const password = String(b.password || '');
     if (!password || password.length > 500) throw bad('Enter the password');
@@ -154,6 +155,7 @@ const routes = {
     const b = await readJson(req, 200e3); const a = account(s, b.id);
     if (b.name !== undefined) a.name = text(b.name, 80);
     if (b.signature !== undefined) a.signature = String(b.signature).slice(0, 100e3);
+    if (typeof b.showPhoto === 'boolean') a.showPhoto = b.showPhoto;
     if (/^#[0-9a-f]{6}$/i.test(b.color || '')) a.color = b.color;
     store.saveUser(s.user); return { account: publicAccount(a, s) };
   },
