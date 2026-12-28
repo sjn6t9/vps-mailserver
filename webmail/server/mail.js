@@ -16,6 +16,7 @@ export const PROVIDERS = {
   hostinger: { imap: 'imap.hostinger.com', smtp: 'smtp.hostinger.com' },
   gmail: { imap: 'imap.gmail.com', smtp: 'smtp.gmail.com' },
   outlook: { imap: 'outlook.office365.com', smtp: 'smtp.office365.com' },
+  icloud: { imap: 'imap.mail.me.com', smtp: 'smtp.mail.me.com' },
   yahoo: { imap: 'imap.mail.yahoo.com', smtp: 'smtp.mail.yahoo.com' },
 };
 // Finds where a mailbox lives from its domain's public mail records.
@@ -24,6 +25,7 @@ export async function detect(email) {
   try { mx = (await dns.resolveMx(domain)).sort((a, b) => a.priority - b.priority).map((x) => x.exchange.toLowerCase()); } catch { return ''; }
   if (mx.some((h) => /(^|\.)hostinger\.com$/.test(h))) return 'hostinger';
   if (mx.some((h) => /(^|\.)google(mail)?\.com$/.test(h))) return 'gmail';
+  if (mx.some((h) => /(^|\.)icloud\.com$/.test(h))) return 'icloud';
   if (mx.some((h) => /\.outlook\.com$/.test(h))) return 'outlook';
   if (mx.some((h) => /\.yahoodns\.net$/.test(h))) return 'yahoo';
   const own = (process.env.OWN_MX || 'mail.mamandmam.bd').split(','); return mx.some((h) => own.includes(h)) ? 'own' : '';
@@ -40,19 +42,51 @@ async function publicIp(host) {
   return ip;
 }
 async function imapOptions(acc, password) {
-  const base = { auth: { user: acc.email, pass: password }, logger: false, emitLogs: false, connectionTimeout: 15e3, greetingTimeout: 10e3, socketTimeout: 120e3 };
+  const base = { auth: { user: acc.user || acc.email, pass: password }, logger: false, emitLogs: false, connectionTimeout: 15e3, greetingTimeout: 10e3, socketTimeout: 120e3 };
   return acc.host
     ? { ...base, host: await publicIp(acc.host), port: 993, secure: true, servername: acc.host }
     // The mail server is on this same machine, over a private network, so its certificate name is not checked.
     : { ...base, host: LOCAL.imap, port: LOCAL.imapPort, secure: true, tls: { rejectUnauthorized: false } };
 }
 async function smtpTransport(acc, password) {
-  const auth = { user: acc.email, pass: password };
+  const auth = { user: acc.smtpUser || acc.email, pass: password };
   if (!acc.host) return nodemailer.createTransport({ host: LOCAL.smtp, port: LOCAL.smtpPort, secure: true, auth, tls: { rejectUnauthorized: false } });
-  const starttls = acc.smtp === PROVIDERS.outlook.smtp;
+  const starttls = [PROVIDERS.outlook.smtp, PROVIDERS.icloud.smtp].includes(acc.smtp);
   return nodemailer.createTransport({ host: await publicIp(acc.smtp), port: starttls ? 587 : 465, secure: !starttls, requireTLS: starttls, auth, tls: { servername: acc.smtp } });
 }
+const APPLE = /@(icloud|me|mac)\.com$/;
+// These companies do not take the usual password here, only an app password made for one app.
+export function prepare(provider, acc, password, icloud) {
+  let p = password;
+  if (['gmail', 'yahoo', 'icloud'].includes(provider)) p = p.replace(/\s+/g, '');
+  if (provider === 'gmail' && !/^[a-z]{16}$/i.test(p)) throw friendly('That is not a Google app password. It has 16 letters, and your usual Gmail password does not work here. Follow the steps above to make one.');
+  if (provider === 'icloud') {
+    p = p.replace(/-/g, '').toLowerCase(); if (!/^[a-z]{16}$/.test(p)) throw friendly('That is not an Apple app-specific password. It looks like abcd-efgh-ijkl-mnop, and your usual Apple password does not work here. Follow the steps above to make one.');
+    p = p.match(/.{4}/g).join('-');
+    const full = APPLE.test(acc.email) ? acc.email : String(icloud || '').trim().toLowerCase();
+    if (!APPLE.test(full)) throw friendly('Enter your iCloud address too, the one that ends in @icloud.com, @me.com or @mac.com');
+    acc.smtpUser = full; acc.user = full.split('@')[0];
+  }
+  return p;
+}
+export const providerOf = (acc) => Object.keys(PROVIDERS).find((k) => PROVIDERS[k].imap === acc.host) || (acc.host ? 'custom' : 'own');
+export function refusal(acc, e) {
+  const said = `${e.responseText || ''} ${e.message || ''}`; const p = providerOf(acc);
+  if (p === 'gmail') return /imap/i.test(said) && /(disabled|not enabled)/i.test(said) ? 'IMAP is switched off in this Gmail account. Turn it on in Gmail under Settings, Forwarding and POP/IMAP.' : 'Google refused this app password. Check that it was made in this same Google account, or make a new one.';
+  if (p === 'icloud') return 'Apple refused this. Check the iCloud address, that iCloud Mail is on, and that the app-specific password is new.';
+  if (p === 'yahoo') return 'Yahoo refused this. It needs an app password, not your usual one. Follow the steps above to make one.';
+  if (p === 'outlook') return 'Microsoft no longer lets other apps sign in with a password.';
+  if (p === 'hostinger') return 'Wrong email or password. This is the mailbox password from Hostinger, not your Hostinger account password.';
+  return 'Wrong email or password';
+}
 export async function verify(acc, password) {
+  // Apple usually wants only the name before the @, and sometimes the whole address.
+  if (acc.smtpUser && acc.user !== acc.smtpUser) {
+    try { return await once(acc, password); } catch (e) { if (!e.authenticationFailed) throw e; acc.user = acc.smtpUser; }
+  }
+  return once(acc, password);
+}
+async function once(acc, password) {
   const c = new ImapFlow({ ...(await imapOptions(acc, password)), verifyOnly: true }); c.on('error', () => {});
   await c.connect();
 }
@@ -104,6 +138,8 @@ async function tree(s, acc, counts) {
     if (role && seen.has(role)) role = null; if (role) seen.add(role);
     return { path: f.path, name: f.name, role, unread: f.status?.unseen || 0, total: f.status?.messages || 0 };
   });
+  // Gmail keeps archived mail in All Mail, which also holds a copy of everything else.
+  const whole = e.tree.find((f) => f.role === 'all'); if (whole && !seen.has('archive')) { whole.role = 'archive'; whole.whole = true; }
   e.treeAt = Date.now(); return e.tree;
 }
 export const folders = (s, acc) => tree(s, acc, true);
@@ -181,7 +217,8 @@ export async function list(s, { accounts, folder, query, filter, cursor }) {
     try {
       const t = await tree(s, acc);
       const paths = everywhere && !(query && ['trash', 'junk'].includes(folder)) ? t.filter((f) => !['trash', 'junk', 'all', ...(starred ? ['drafts'] : [])].includes(f.role)) : t.filter((f) => f.role === folder || f.path === folder);
-      return paths.map((f) => ({ acc, path: f.path }));
+      const whole = everywhere && t.find((f) => f.whole);
+      return (whole && !['trash', 'junk'].includes(folder) ? [whole] : paths).map((f) => ({ acc, path: f.path }));
     } catch (e) { errors.push({ acc: acc.id, code: e.authenticationFailed ? 'password' : 'offline' }); return []; }
   }))).flat();
   const perAccount = new Map();

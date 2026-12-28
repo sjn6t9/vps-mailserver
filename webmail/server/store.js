@@ -42,9 +42,9 @@ function loadUser(email) {
   return users.get(key);
 }
 export function saveUser(u) { users.set(u.key, u); writeFile(userFile(u.key), JSON.stringify(u)); }
-export function newAccount(user, { email, name, host, smtp }) {
+export function newAccount(user, { email, name, host, smtp, user: login, smtpUser }) {
   const used = user.accounts.map((a) => a.color);
-  return { id: id(6), email, name: name || '', host, smtp, signature: '', color: COLORS.find((c) => !used.includes(c)) || COLORS[0] };
+  return { id: id(6), email, name: name || '', host, smtp, user: login, smtpUser, signature: '', color: COLORS.find((c) => !used.includes(c)) || COLORS[0] };
 }
 
 // ---------- sessions ----------

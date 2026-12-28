@@ -29133,9 +29133,9 @@ function saveUser(u) {
   users.set(u.key, u);
   writeFile(userFile(u.key), JSON.stringify(u));
 }
-function newAccount(user, { email, name: name3, host, smtp }) {
+function newAccount(user, { email, name: name3, host, smtp, user: login3, smtpUser }) {
   const used = user.accounts.map((a) => a.color);
-  return { id: id(6), email, name: name3 || "", host, smtp, signature: "", color: COLORS.find((c) => !used.includes(c)) || COLORS[0] };
+  return { id: id(6), email, name: name3 || "", host, smtp, user: login3, smtpUser, signature: "", color: COLORS.find((c) => !used.includes(c)) || COLORS[0] };
 }
 var saved = readJson(SESSIONS, {});
 var live = /* @__PURE__ */ new Map();
@@ -60278,6 +60278,7 @@ var PROVIDERS = {
   hostinger: { imap: "imap.hostinger.com", smtp: "smtp.hostinger.com" },
   gmail: { imap: "imap.gmail.com", smtp: "smtp.gmail.com" },
   outlook: { imap: "outlook.office365.com", smtp: "smtp.office365.com" },
+  icloud: { imap: "imap.mail.me.com", smtp: "smtp.mail.me.com" },
   yahoo: { imap: "imap.mail.yahoo.com", smtp: "smtp.mail.yahoo.com" }
 };
 async function detect(email) {
@@ -60290,6 +60291,7 @@ async function detect(email) {
   }
   if (mx.some((h) => /(^|\.)hostinger\.com$/.test(h))) return "hostinger";
   if (mx.some((h) => /(^|\.)google(mail)?\.com$/.test(h))) return "gmail";
+  if (mx.some((h) => /(^|\.)icloud\.com$/.test(h))) return "icloud";
   if (mx.some((h) => /\.outlook\.com$/.test(h))) return "outlook";
   if (mx.some((h) => /\.yahoodns\.net$/.test(h))) return "yahoo";
   const own = (process.env.OWN_MX || "mail.mamandmam.bd").split(",");
@@ -60311,16 +60313,54 @@ async function publicIp(host) {
   return ip;
 }
 async function imapOptions(acc, password) {
-  const base2 = { auth: { user: acc.email, pass: password }, logger: false, emitLogs: false, connectionTimeout: 15e3, greetingTimeout: 1e4, socketTimeout: 12e4 };
+  const base2 = { auth: { user: acc.user || acc.email, pass: password }, logger: false, emitLogs: false, connectionTimeout: 15e3, greetingTimeout: 1e4, socketTimeout: 12e4 };
   return acc.host ? { ...base2, host: await publicIp(acc.host), port: 993, secure: true, servername: acc.host } : { ...base2, host: LOCAL.imap, port: LOCAL.imapPort, secure: true, tls: { rejectUnauthorized: false } };
 }
 async function smtpTransport(acc, password) {
-  const auth = { user: acc.email, pass: password };
+  const auth = { user: acc.smtpUser || acc.email, pass: password };
   if (!acc.host) return nodemailer_default.createTransport({ host: LOCAL.smtp, port: LOCAL.smtpPort, secure: true, auth, tls: { rejectUnauthorized: false } });
-  const starttls2 = acc.smtp === PROVIDERS.outlook.smtp;
+  const starttls2 = [PROVIDERS.outlook.smtp, PROVIDERS.icloud.smtp].includes(acc.smtp);
   return nodemailer_default.createTransport({ host: await publicIp(acc.smtp), port: starttls2 ? 587 : 465, secure: !starttls2, requireTLS: starttls2, auth, tls: { servername: acc.smtp } });
 }
+var APPLE = /@(icloud|me|mac)\.com$/;
+function prepare(provider, acc, password, icloud) {
+  let p = password;
+  if (["gmail", "yahoo", "icloud"].includes(provider)) p = p.replace(/\s+/g, "");
+  if (provider === "gmail" && !/^[a-z]{16}$/i.test(p)) throw friendly("That is not a Google app password. It has 16 letters, and your usual Gmail password does not work here. Follow the steps above to make one.");
+  if (provider === "icloud") {
+    p = p.replace(/-/g, "").toLowerCase();
+    if (!/^[a-z]{16}$/.test(p)) throw friendly("That is not an Apple app-specific password. It looks like abcd-efgh-ijkl-mnop, and your usual Apple password does not work here. Follow the steps above to make one.");
+    p = p.match(/.{4}/g).join("-");
+    const full = APPLE.test(acc.email) ? acc.email : String(icloud || "").trim().toLowerCase();
+    if (!APPLE.test(full)) throw friendly("Enter your iCloud address too, the one that ends in @icloud.com, @me.com or @mac.com");
+    acc.smtpUser = full;
+    acc.user = full.split("@")[0];
+  }
+  return p;
+}
+var providerOf = (acc) => Object.keys(PROVIDERS).find((k) => PROVIDERS[k].imap === acc.host) || (acc.host ? "custom" : "own");
+function refusal2(acc, e) {
+  const said = `${e.responseText || ""} ${e.message || ""}`;
+  const p = providerOf(acc);
+  if (p === "gmail") return /imap/i.test(said) && /(disabled|not enabled)/i.test(said) ? "IMAP is switched off in this Gmail account. Turn it on in Gmail under Settings, Forwarding and POP/IMAP." : "Google refused this app password. Check that it was made in this same Google account, or make a new one.";
+  if (p === "icloud") return "Apple refused this. Check the iCloud address, that iCloud Mail is on, and that the app-specific password is new.";
+  if (p === "yahoo") return "Yahoo refused this. It needs an app password, not your usual one. Follow the steps above to make one.";
+  if (p === "outlook") return "Microsoft no longer lets other apps sign in with a password.";
+  if (p === "hostinger") return "Wrong email or password. This is the mailbox password from Hostinger, not your Hostinger account password.";
+  return "Wrong email or password";
+}
 async function verify2(acc, password) {
+  if (acc.smtpUser && acc.user !== acc.smtpUser) {
+    try {
+      return await once(acc, password);
+    } catch (e) {
+      if (!e.authenticationFailed) throw e;
+      acc.user = acc.smtpUser;
+    }
+  }
+  return once(acc, password);
+}
+async function once(acc, password) {
   const c = new ImapFlow({ ...await imapOptions(acc, password), verifyOnly: true });
   c.on("error", () => {
   });
@@ -60407,6 +60447,11 @@ async function tree(s, acc, counts) {
     if (role) seen.add(role);
     return { path: f.path, name: f.name, role, unread: f.status?.unseen || 0, total: f.status?.messages || 0 };
   });
+  const whole = e.tree.find((f) => f.role === "all");
+  if (whole && !seen.has("archive")) {
+    whole.role = "archive";
+    whole.whole = true;
+  }
   e.treeAt = Date.now();
   return e.tree;
 }
@@ -60536,7 +60581,8 @@ async function list3(s, { accounts, folder, query, filter, cursor }) {
     try {
       const t = await tree(s, acc);
       const paths = everywhere && !(query && ["trash", "junk"].includes(folder)) ? t.filter((f) => !["trash", "junk", "all", ...starred ? ["drafts"] : []].includes(f.role)) : t.filter((f) => f.role === folder || f.path === folder);
-      return paths.map((f) => ({ acc, path: f.path }));
+      const whole = everywhere && t.find((f) => f.whole);
+      return (whole && !["trash", "junk"].includes(folder) ? [whole] : paths).map((f) => ({ acc, path: f.path }));
     } catch (e) {
       errors2.push({ acc: acc.id, code: e.authenticationFailed ? "password" : "offline" });
       return [];
@@ -60974,7 +61020,7 @@ async function check(acc, password, limits) {
   } catch (e) {
     if (e.authenticationFailed) {
       limits.forEach((f) => f());
-      throw new HttpError(401, "Wrong email or password");
+      throw new HttpError(400, refusal2(acc, e));
     }
     if (e.friendly) throw e;
     console.error("connect failed", acc.host || "local", e.code || e.message);
@@ -60989,6 +61035,7 @@ var publicAccount = (a, s) => ({
   showPhoto: a.showPhoto !== false,
   color: a.color,
   external: !!a.host,
+  provider: providerOf(a),
   primary: a.email === s.owner,
   needsPassword: !s.passwords[a.id]
 });
@@ -61000,6 +61047,8 @@ var routes = {
     if (!password || password.length > 500) throw bad("Enter your password");
     const ip = clientIp(req);
     const limits = [limiter("ip:" + ip, 12), limiter("mail:" + email, 8)];
+    const away = await detect(email);
+    if (away && away !== "own") throw bad("This first page is for mailboxes on your own mail server, such as hello@sjn.bd. Sign in with one of those, then press + to add this mailbox.");
     if (!knownIps.has(ip)) limits.push(limiter("strangers", 80, 864e5));
     await check({ email }, password, limits);
     knownIps.add(ip);
@@ -61028,12 +61077,17 @@ var routes = {
   "POST /api/accounts": async ({ req, s }) => {
     const b = await readJson2(req, 1e4);
     const email = cleanEmail(b.email);
-    const password = String(b.password || "");
-    if (!password || password.length > 500) throw bad("Enter the password");
+    const typed = String(b.password || "");
+    if (!typed || typed.length > 500) throw bad("Enter the password");
     let acc = s.user.accounts.find((a) => a.email === email);
     if (!acc && s.user.accounts.length >= 20) throw bad("You can add up to 20 mailboxes");
     const fresh = { email };
-    if (b.provider && b.provider !== "own") {
+    if (b.provider === "keep") {
+      if (!acc) throw bad("That mailbox is not in your list");
+      Object.assign(fresh, { host: acc.host, smtp: acc.smtp });
+      b.provider = providerOf(acc);
+      b.icloud ||= acc.smtpUser;
+    } else if (b.provider && b.provider !== "own") {
       const p = PROVIDERS[b.provider];
       if (b.provider === "custom") {
         fresh.host = text(b.imap, 200).toLowerCase();
@@ -61044,10 +61098,11 @@ var routes = {
         fresh.smtp = p.smtp;
       } else throw bad("Choose where this mailbox is");
     }
+    const password = prepare(b.provider, fresh, typed, b.icloud);
     const limits = [limiter("ip:" + clientIp(req), 12), limiter("mail:" + email, 8)];
     await check(fresh, password, limits);
     if (acc) {
-      Object.assign(acc, { host: fresh.host, smtp: fresh.smtp });
+      Object.assign(acc, { host: fresh.host, smtp: fresh.smtp, user: fresh.user, smtpUser: fresh.smtpUser });
       if (b.name) acc.name = text(b.name, 80);
       closeAccount(s.id, acc.id);
     } else {

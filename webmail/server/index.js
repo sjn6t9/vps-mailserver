@@ -89,7 +89,7 @@ const text = (v, max) => String(v ?? '').replace(/[\r\n\0]+/g, ' ').trim().slice
 async function check(acc, password, limits) {
   try { await mail.verify(acc, password); }
   catch (e) {
-    if (e.authenticationFailed) { limits.forEach((f) => f()); throw new HttpError(401, 'Wrong email or password'); }
+    if (e.authenticationFailed) { limits.forEach((f) => f()); throw new HttpError(400, mail.refusal(acc, e)); }
     if (e.friendly) throw e;
     console.error('connect failed', acc.host || 'local', e.code || e.message);
     throw new HttpError(502, 'The mail server did not answer. Try again in a minute.');
@@ -97,7 +97,7 @@ async function check(acc, password, limits) {
 }
 const publicAccount = (a, s) => ({
   id: a.id, email: a.email, name: a.name, signature: a.signature || '', showPhoto: a.showPhoto !== false, color: a.color,
-  external: !!a.host, primary: a.email === s.owner, needsPassword: !s.passwords[a.id],
+  external: !!a.host, provider: mail.providerOf(a), primary: a.email === s.owner, needsPassword: !s.passwords[a.id],
 });
 
 // ---------- API ----------
@@ -108,6 +108,8 @@ const routes = {
     if (!password || password.length > 500) throw bad('Enter your password');
     const ip = clientIp(req);
     const limits = [limiter('ip:' + ip, 12), limiter('mail:' + email, 8)];
+    const away = await mail.detect(email);
+    if (away && away !== 'own') throw bad('This first page is for mailboxes on your own mail server, such as hello@sjn.bd. Sign in with one of those, then press + to add this mailbox.');
     // Strangers share one daily limit. Someone who has signed in from this address before does not.
     if (!knownIps.has(ip)) limits.push(limiter('strangers', 80, 864e5));
     await check({ email }, password, limits); knownIps.add(ip);
@@ -132,21 +134,24 @@ const routes = {
 
   'GET /api/detect': async ({ q }) => ({ provider: await mail.detect(cleanEmail(q.get('email'))) }),
   'POST /api/accounts': async ({ req, s }) => {
-    const b = await readJson(req, 10e3); const email = cleanEmail(b.email); const password = String(b.password || '');
-    if (!password || password.length > 500) throw bad('Enter the password');
+    const b = await readJson(req, 10e3); const email = cleanEmail(b.email); const typed = String(b.password || '');
+    if (!typed || typed.length > 500) throw bad('Enter the password');
     let acc = s.user.accounts.find((a) => a.email === email);
     if (!acc && s.user.accounts.length >= 20) throw bad('You can add up to 20 mailboxes');
     const fresh = { email };
-    if (b.provider && b.provider !== 'own') {
+    // Giving a new password for a mailbox that is already here keeps its servers.
+    if (b.provider === 'keep') { if (!acc) throw bad('That mailbox is not in your list'); Object.assign(fresh, { host: acc.host, smtp: acc.smtp }); b.provider = mail.providerOf(acc); b.icloud ||= acc.smtpUser; }
+    else if (b.provider && b.provider !== 'own') {
       const p = mail.PROVIDERS[b.provider];
       if (b.provider === 'custom') {
         fresh.host = text(b.imap, 200).toLowerCase(); fresh.smtp = text(b.smtp, 200).toLowerCase();
         if (![fresh.host, fresh.smtp].every((h) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h) && !/^[\d.]+$/.test(h))) throw bad('Enter both server names, such as imap.example.com');
       } else if (p) { fresh.host = p.imap; fresh.smtp = p.smtp; } else throw bad('Choose where this mailbox is');
     }
+    const password = mail.prepare(b.provider, fresh, typed, b.icloud);
     const limits = [limiter('ip:' + clientIp(req), 12), limiter('mail:' + email, 8)];
     await check(fresh, password, limits);
-    if (acc) { Object.assign(acc, { host: fresh.host, smtp: fresh.smtp }); if (b.name) acc.name = text(b.name, 80); mail.closeAccount(s.id, acc.id); }
+    if (acc) { Object.assign(acc, { host: fresh.host, smtp: fresh.smtp, user: fresh.user, smtpUser: fresh.smtpUser }); if (b.name) acc.name = text(b.name, 80); mail.closeAccount(s.id, acc.id); }
     else { acc = store.newAccount(s.user, { ...fresh, name: text(b.name, 80) }); s.user.accounts.push(acc); }
     store.setPassword(s, acc, password);
     return { account: publicAccount(acc, s) };
