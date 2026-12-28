@@ -53,9 +53,9 @@ export function Reader({ group, onClose, onReply, folder }) {
   const { act, accounts, folderList } = useApp(); const head = group.items[0]; const [list, setList] = useState([head]);
   useEffect(() => { let on = true; api.get('thread', { acc: head.acc, path: head.path, uid: head.uid }).then((r) => on && setList(r.messages)).catch(() => {}); return () => { on = false; }; }, [head.acc, head.path, head.uid]);
   const acc = accounts.find((a) => a.id === head.acc); const own = (folderList[head.acc] || []).filter((f) => f.path !== head.path && !['drafts', 'sent', 'all'].includes(f.role));
-  const gone = ['trash', 'junk'].includes(folder);
+  const gone = ['trash', 'junk'].includes(folder); const back = gone || folder === 'archive';
   return <div className="reader"><div className="bar"><IconButton n="back" label="Back to the list" onClick={onClose} className="backb" />
-    {gone ? <button type="button" className="btn quiet" onClick={() => act(group.items, 'inbox')}><Icon n="inbox" size={19} />Move to Inbox</button> : <IconButton n="archive" label="Archive" onClick={() => act(group.items, 'archive')} />}
+    {back ? <button type="button" className="btn quiet" onClick={() => act(group.items, 'inbox')}><Icon n="inbox" size={19} />Move to Inbox</button> : <IconButton n="archive" label="Archive" onClick={() => act(group.items, 'archive')} />}
     {folder !== 'junk' && <IconButton n="junk" label="Report spam" onClick={() => act(group.items, 'spam')} />}
     <IconButton n="trash" label={gone ? 'Delete for good' : 'Delete'} onClick={() => act(group.items, gone ? 'delete' : 'trash')} /><IconButton n="unread" label="Mark as unread" onClick={() => act(group.items, 'unread')} />
     <Menu align="left" button={(b) => <IconButton n="folder" label="Move to a folder" {...b} />}><p>Move to</p>{own.map((f) => <button type="button" key={f.path} onClick={() => act(group.items, 'move', { target: f.path, name: LABEL[f.role] || f.name })}><Icon n={f.role || 'folder'} size={19} />{LABEL[f.role] || f.name}</button>)}</Menu></div>

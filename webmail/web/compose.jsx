@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.js';
 import { Avatar, Icon, IconButton, Menu, bytes, useApp, when, who } from './ui.jsx';
+import { useSheet } from './motion.js';
 import { cleanFragment, escape, textToHtml } from './html.js';
 
 const VALID = /^[^\s@<>"',;:\\]+@[^\s@<>"',;:\\]+\.[^\s@<>"',;:\\]+$/;
@@ -70,8 +71,9 @@ export function Compose({ start, contacts, onClose }) {
     await saving.current; saving.current = null;
   }, []);
   useEffect(() => { const t = setInterval(save, 12e3); const h = () => document.hidden && save(); document.addEventListener('visibilitychange', h); return () => { clearInterval(t); document.removeEventListener('visibilitychange', h); }; }, [save]);
-  const close = async () => { if (dirty.current) await save(); closed.current = true; onClose(); if (draft.current) { toast('Draft saved'); refresh(); } };
-  const discard = async () => { closed.current = true; onClose(); await saving.current; const x = draft.current; if (x?.uid) await api.post('action', { items: [x], action: 'delete' }).catch(() => {}); toast('Draft deleted'); refresh(); };
+  const box = useRef(); const put = async () => { if (dirty.current) await save(); closed.current = true; onClose(); if (draft.current) { toast('Draft saved'); refresh(); } };
+  const sheet = useSheet(box, put); const close = () => sheet.leave(put);
+  const discard = async () => { closed.current = true; sheet.leave(onClose); await saving.current; const x = draft.current; if (x?.uid) await api.post('action', { items: [x], action: 'delete' }).catch(() => {}); toast('Draft deleted'); refresh(); };
   const attach = async (list) => {
     let total = now.current.files.reduce((a, f) => a + (f.size || 0), 0);
     for (const file of list) {
@@ -95,11 +97,11 @@ export function Compose({ start, contacts, onClose }) {
     if (!all.length) return toast('Add at least one recipient'); const w = all.find((p) => !VALID.test(p.email)); if (w) return toast(`“${w.email}” is not a complete email address`);
     if (files.some((f) => !f.upload && !f.from)) return toast('Wait until the files are attached');
     setBusy(true); closed.current = true; await saving.current;
-    const b = body(); try { await sendMail(b, { ...now.current, html: b.html }); onClose(); } catch (e) { closed.current = false; setBusy(false); toast(e.message); }
+    const b = body(); try { await sendMail(b, { ...now.current, html: b.html }); sheet.leave(onClose); } catch (e) { closed.current = false; setBusy(false); toast(e.message); }
   };
-  return <section className={`compose ${size} ${drag ? 'drag' : ''}`} role="dialog" aria-label="New message" onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); } if (e.key === 'Escape' && !linking) { e.stopPropagation(); close(); } }}
+  return <section ref={box} className={`compose ${size} ${drag ? 'drag' : ''}`} role="dialog" aria-label="New message" onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); send(); } if (e.key === 'Escape' && !linking) { e.stopPropagation(); close(); } }}
     onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={(e) => e.currentTarget === e.target && setDrag(false)} onDrop={(e) => { e.preventDefault(); setDrag(false); attach([...e.dataTransfer.files]); }}>
-    <header onDoubleClick={() => setSize(size === 'full' ? 'normal' : 'full')}><IconButton className="phone" n="back" label="Save and close" onClick={close} /><h2>{d.subject || 'New message'}<small aria-live="polite">{state}</small></h2>
+    <header className="grab" onPointerDown={sheet.grab} onDoubleClick={() => setSize(size === 'full' ? 'normal' : 'full')}><IconButton className="phone" n="back" label="Save and close" onClick={close} /><h2>{d.subject || 'New message'}<small aria-live="polite">{state}</small></h2>
       <IconButton className="desk" n="minimise" label={size === 'small' ? 'Open' : 'Minimise'} onClick={() => setSize(size === 'small' ? 'normal' : 'small')} /><IconButton className="desk" n="expand" label="Full size" onClick={() => setSize(size === 'full' ? 'normal' : 'full')} /><IconButton className="desk" n="x" label="Save and close" onClick={close} />
       <IconButton className="phone" n="clip" label="Attach files" onClick={() => pick.current.click()} /><IconButton className="phone go" n="sent" label="Send" onClick={send} disabled={busy} /></header>
     <div className="fields">
