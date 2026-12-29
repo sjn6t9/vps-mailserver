@@ -5,17 +5,47 @@ import { clean, textToHtml } from './html.js';
 
 const origin = window.__FONTS ?? location.origin;
 function Body({ m }) {
-  const { settings } = useApp(); const [images, setImages] = useState(!!settings.images); const ref = useRef(); const [h, setH] = useState(60);
+  const { settings } = useApp(); const [images, setImages] = useState(!!settings.images); const ref = useRef();
   const c = useMemo(() => (m.html ? clean(m.html, images) : { html: `<body>${textToHtml(m.text)}</body>`, blocked: 0 }), [m, images]);
   const doc = useMemo(() => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>@font-face{font-family:"Instrument Sans Variable";src:url(${origin}/sans.woff2) format("woff2");font-weight:400 700}@font-face{font-family:"Noto Sans Bengali Variable";src:url(${origin}/bengali.woff2) format("woff2");font-weight:100 900;unicode-range:U+0951-0952,U+0964-0965,U+0980-09FE,U+200C-200D}html{overflow-x:auto;overflow-y:hidden}body{margin:0;padding:2px;font:16px/1.6 "Instrument Sans Variable",-apple-system,"Segoe UI","Noto Sans Bengali Variable",sans-serif;color:#12162b;background:#fff;overflow-wrap:break-word}img{max-width:100%;height:auto}a{color:#2f49d8}blockquote{margin:0 0 0 2px;padding-left:14px;border-left:2px solid #c3cbe8}pre{white-space:pre-wrap}body>:first-child,body>div:first-child>:first-child{margin-top:0}</style>${c.css || ''}</head>${c.html}</html>`, [c]);
+  const box = useRef();
   useLayoutEffect(() => {
-    const f = ref.current; let ro;
-    const fit = () => { const d = f.contentDocument; if (!d?.body) return; setH(Math.min(20000, Math.max(40, Math.ceil(Math.max(d.body.scrollHeight, d.body.getBoundingClientRect().height)) + 6))); };
-    const ready = () => { fit(); const d = f.contentDocument; if (!d?.body) return; ro = new ResizeObserver(fit); ro.observe(d.body); d.querySelectorAll('img').forEach((i) => i.addEventListener('load', fit)); d.addEventListener('keydown', (e) => { if (e.key === 'Escape') dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); }); };
+    const f = ref.current, wrap = box.current, size = wrap.firstChild; let ro, wide = 0, W = 0, H = 40, fit = 1, k = 1;
+    const draw = () => { f.style.width = `${W}px`; f.style.height = `${H}px`; f.style.transform = k === 1 ? '' : `scale(${k})`; size.style.width = `${W * k}px`; size.style.height = `${H * k}px`; };
+    const room = () => { const c = getComputedStyle(wrap); return Math.floor(wrap.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight)); };
+    const tall = () => { const d = f.contentDocument; if (!d?.body) return; H = Math.min(20000, Math.max(40, Math.ceil(Math.max(d.body.scrollHeight, d.body.getBoundingClientRect().height)) + 6)); draw(); };
+    const spill = (d) => Math.max(d.documentElement.scrollWidth, d.body.scrollWidth);
+    // Many mails are built 600 px wide. First let the wide parts wrap to the screen, so the text
+    // stays easy to read. If the layout cannot wrap, show the whole mail smaller instead.
+    const lay = () => {
+      const d = f.contentDocument; if (!d?.body) return; wide = room(); if (!wide) return; k = fit = 1; W = wide; f.style.width = `${W}px`;
+      d.querySelectorAll('[data-was]').forEach((e) => { e.style.cssText = e.dataset.was; delete e.dataset.was; });
+      if (spill(d) > wide + 1) {
+        const all = [...d.body.querySelectorAll('table,tbody,tr,td,th,div,p,center,section,img,pre,a,span')];
+        for (let pass = 0; pass < 4 && spill(d) > wide + 1; pass++) for (const e of all) {
+          if (e.offsetWidth <= wide && e.getBoundingClientRect().right <= wide + 1) continue; if (e.dataset.was === undefined) e.dataset.was = e.style.cssText;
+          const set = (p, v) => e.style.setProperty(p, v, 'important'); set('min-width', '0'); set('max-width', '100%'); set('box-sizing', 'border-box'); if (e.tagName === 'IMG') set('height', 'auto'); else set('width', /^T[DH]$/.test(e.tagName) ? 'auto' : '100%');
+        }
+        if (spill(d) > wide + 1) { d.querySelectorAll('[data-was]').forEach((e) => { e.style.cssText = e.dataset.was; delete e.dataset.was; }); W = Math.min(2400, spill(d)); f.style.width = `${W}px`; k = fit = wide / W; }
+      }
+      tall();
+    };
+    // Two fingers zoom in and out around the point between them; a double tap goes in and back.
+    const zoom = (to, x, y) => { const n = Math.max(fit, Math.min(3, to)); const px = (wrap.scrollLeft + x) / k; const sc = wrap.closest('.scroll'); const py = y / k; const old = k; k = n; draw(); wrap.scrollLeft = px * n - x; if (sc) sc.scrollTop += py * (n - old); };
+    let two = null, tap = 0;
+    const at = (t) => { const a = t[0], b = t[1]; return { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) * k, x: ((a.clientX + b.clientX) / 2) * k - wrap.scrollLeft, y: ((a.clientY + b.clientY) / 2) * k }; };
+    const listen = (d) => {
+      d.addEventListener('touchstart', (e) => { if (e.touches.length === 2) { e.preventDefault(); two = { ...at(e.touches), k }; } }, { passive: false });
+      d.addEventListener('touchmove', (e) => { if (!two || e.touches.length !== 2) return; e.preventDefault(); const p = at(e.touches); if (Math.abs(p.d - two.d) > 4 || k !== two.k) zoom((two.k * p.d) / two.d, p.x, p.y); }, { passive: false });
+      d.addEventListener('touchend', (e) => { if (two) { if (e.touches.length < 2) two = null; tap = 0; return; } const t = e.changedTouches[0]; if (e.target.closest?.('a')) return; if (e.timeStamp - tap < 300) { e.preventDefault(); tap = 0; const x = t.clientX * k - wrap.scrollLeft, y = t.clientY * k; zoom(k > fit * 1.05 ? fit : Math.max(1, fit * 1.8), x, y); } else tap = e.timeStamp; }, { passive: false });
+      d.addEventListener('gesturestart', (e) => e.preventDefault()); // iOS would otherwise zoom the whole app as well
+      d.addEventListener('keydown', (e) => { if (e.key === 'Escape') dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    };
+    const ready = () => { const d = f.contentDocument; if (!d?.body) return; lay(); ro = new ResizeObserver((l) => { for (const x of l) if (x.target === wrap) { if (Math.abs(room() - wide) > 1) lay(); } else tall(); }); ro.observe(d.body); ro.observe(wrap); d.querySelectorAll('img').forEach((i) => i.addEventListener('load', lay)); listen(d); };
     f.addEventListener('load', ready); f.srcdoc = doc; return () => { f.removeEventListener('load', ready); ro?.disconnect(); };
   }, [doc]);
   return <>{c.blocked > 0 && <p className="notice"><Icon n="image" size={18} /><span>Pictures from the internet are hidden, because they can tell the sender you opened this.</span><button type="button" className="btn quiet" onClick={() => setImages(true)}>Show pictures</button></p>}
-    <iframe ref={ref} className="mailbody" title="Message" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" style={{ height: h }} /></>;
+    <div className="fit" ref={box}><div><iframe ref={ref} className="mailbody" title="Message" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" /></div></div></>;
 }
 
 function Person({ p, size = 40 }) {

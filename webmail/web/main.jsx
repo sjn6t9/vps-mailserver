@@ -241,4 +241,9 @@ function App() {
   if (me === undefined) return <main className="signin"><div className="hello"><Mark size={64} /></div></main>;
   return me ? <Mail me={me} reload={reload} signOut={() => api.post('logout').finally(() => setMe(null))} /> : <SignIn onDone={reload} />;
 }
+// iPhone Home Screen apps report a height without the status bar, which left an empty band below.
+if (navigator.standalone === true) {
+  const fit = () => { const tall = innerHeight >= innerWidth ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height); const lost = tall - innerHeight; document.documentElement.style.setProperty('--lost', `${lost > 0 && lost < 80 ? lost : 0}px`); };
+  fit(); addEventListener('resize', fit); addEventListener('orientationchange', () => setTimeout(fit, 350));
+}
 createRoot(document.getElementById('root')).render(<App />);
